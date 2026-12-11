@@ -1,10 +1,12 @@
 name: Publish Echoveyr WebGL
 
 on:
+  repository_dispatch:
+    types: [echoveyr-webgl-ready]
   workflow_dispatch:
     inputs:
-      build_run_id:
-        description: Successful WebGL build run ID in the private source repository
+      release_tag:
+        description: WebGL release tag (webgl-<source SHA>)
         required: true
         type: string
 
@@ -20,25 +22,45 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Download only the compiled game
-        uses: actions/download-artifact@v5
-        with:
-          name: echoveyr-webgl
-          repository: ${{ github.repository_owner }}/echo-sphere
-          run-id: ${{ inputs.build_run_id }}
-          github-token: ${{ secrets.ECHOVEYR_BUILD_READ_TOKEN }}
-          path: site
-      - name: Validate deployment contents
+      - name: Download compiled game from public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.release_tag }}
         run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^webgl-[0-9a-f]{40}$ ]]
+          mkdir incoming
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'echoveyr-webgl.zip' --pattern 'echoveyr-webgl.zip.sha256' --dir incoming
+          cd incoming
+          sha256sum -c echoveyr-webgl.zip.sha256
+      - name: Extract and validate only compiled game
+        env:
+          RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import PurePosixPath
+          from zipfile import ZipFile
+          import stat
+          with ZipFile("incoming/echoveyr-webgl.zip") as z:
+              files = z.infolist()
+              assert sum(f.file_size for f in files) < 1_000_000_000, "Pages site exceeds 1 GB"
+              for f in files:
+                  p = PurePosixPath(f.filename)
+                  assert not p.is_absolute() and ".." not in p.parts and not stat.S_ISLNK(f.external_attr >> 16), "Unsafe archive entry"
+                  assert p.suffix.lower() not in {".cs", ".csproj", ".unity", ".keystore", ".jks", ".env"}, "Source or sensitive file"
+              z.extractall("site")
+          PY
           test -s site/index.html
-          test -s site/commit.txt
+          test "$(cat site/commit.txt)" = "${RELEASE_TAG#webgl-}"
           test -n "$(find site/Build -name '*.wasm*' -print -quit)"
           test -n "$(find site/Build -name '*.data*' -print -quit)"
-          test -z "$(find site -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.unity' -o -name '*.keystore' -o -name '*.jks' -o -name '*.env' \) -print -quit)"
+          du -sh site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
