@@ -1,0 +1,48 @@
+name: Publish Echoveyr WebGL
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful WebGL build run ID in the private source repository
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download only the compiled game
+        uses: actions/download-artifact@v5
+        with:
+          name: echoveyr-webgl
+          repository: ${{ github.repository_owner }}/echo-sphere
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.ECHOVEYR_BUILD_READ_TOKEN }}
+          path: site
+      - name: Validate deployment contents
+        run: |
+          test -s site/index.html
+          test -s site/commit.txt
+          test -n "$(find site/Build -name '*.wasm*' -print -quit)"
+          test -n "$(find site/Build -name '*.data*' -print -quit)"
+          test -z "$(find site -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.unity' -o -name '*.keystore' -o -name '*.jks' -o -name '*.env' \) -print -quit)"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy compiled game
+        id: deployment
+        uses: actions/deploy-pages@v4
